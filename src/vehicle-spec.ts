@@ -21,7 +21,7 @@ export const sport = {
     // measured dry grip limit so full keyboard input doesn't just scrub the fronts.
     lock: [
       [0,41.5],[15,40.5],[20,36.8],[25,28],[30,20.5],[40,11.6],[50,7.8],
-      [65,5.05],[80,3.85],[100,2.35],[110,2.0],[120,1.7],[140,1.23],[180,.76],[260,.40],
+      [65,5.05],[80,3.85],[100,2.30],[110,1.94],[120,1.7],[140,1.23],[180,.76],[260,.40],
     ],
     response: 9.6, returnRate: 15, ratio: 12.8, columnRateDeg: 455, columnAccelDeg: 3300,
   },

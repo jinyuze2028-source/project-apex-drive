@@ -12,7 +12,7 @@
   <div class="shell">
     <header class="masthead">
       <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i></span><div><small>PROJECT</small><strong>APEX<span> DRIVE</span></strong></div></div>
-      <div class="header-track"><span class="header-divider" aria-hidden="true"></span><div><span>Alpine Proving Ground</span><small>FREE DRIVE</small></div></div>
+      <div class="header-track"><span class="header-divider" aria-hidden="true"></span><div><span>Alpine Proving Ground</span><small>FREE DRIVE · <span id="weather-label">Clear</span> · v0.2.0</small></div></div>
       <div class="header-actions">
         <button class="quiet" id="open-garage" type="button">Garage</button>
         <button class="quiet" data-open-help type="button">Help</button>
@@ -31,6 +31,7 @@
       </div>
       <aside id="lap-panel" aria-label="Session timing">
         <button id="lap-summary" aria-expanded="false" aria-controls="lap-details" type="button"><span id="lap-state">Start line</span><b id="lap-current">—</b><span aria-hidden="true">⌄</span></button>
+        <div id="live-delta" data-gain="neutral">Δ —</div>
         <div id="lap-sectors" aria-label="Sector timing">
           <div id="sector-banner" hidden></div>
           <div class="sector-grid">
@@ -59,14 +60,27 @@
       </aside>
       <div class="car-status"><i id="engine-dot"></i><span id="status">IGNITION OFF</span><span class="signal" id="signal"></span></div>
       <div class="load" id="loading" role="status">
-        <div class="spinner" aria-hidden="true"></div><strong>Preparing the proving ground</strong><small id="load-detail">Loading track and vehicle</small>
+        <div class="spinner" aria-hidden="true"></div><strong>Preparing the proving ground</strong><small id="load-detail">Loading track and vehicle</small><button id="load-retry" class="quiet" type="button" hidden>Retry loading</button>
       </div>
       <div id="pause-layer" class="pause-layer" hidden>
         <div class="pause-card">
           <div class="status-line">FREE DRIVE</div>
           <h1>Paused</h1>
-          <div class="pause-actions"><button class="start" id="resume" type="button">Resume driving</button><button class="quiet" id="restart" type="button">Restart session</button><button class="quiet" data-open-help type="button">Help / Tutorial</button><button class="quiet" id="pause-garage" type="button">Return to garage</button></div>
+          <div class="pause-actions"><button class="start" id="resume" type="button">Resume driving</button><button class="quiet" id="photo-mode" type="button">Photo mode</button><button class="quiet" id="replay-mode" type="button">Lap replay</button><button class="quiet" id="restart" type="button">Restart session</button><button class="quiet" data-open-help type="button">Help / Tutorial</button><button class="quiet" id="pause-garage" type="button">Return to garage</button></div>
         </div>
+      </div>
+      <div class="presentation-tools" id="photo-tools" hidden>
+        <button class="quiet" data-close-presentation type="button">Exit photo</button>
+        <label>FOV <input id="photo-fov" type="range" min="28" max="80" value="47"></label>
+        <label>Exposure <input id="photo-exposure" type="range" min=".65" max="1.6" step=".05" value="1.035"></label>
+        <button class="start" id="photo-save" type="button">Save PNG</button>
+      </div>
+      <div class="presentation-tools" id="replay-tools" hidden>
+        <button class="quiet" data-close-presentation type="button">Exit replay</button>
+        <button class="quiet" id="replay-play" type="button">Pause</button>
+        <input id="replay-time" aria-label="Replay timeline" type="range" min="0" max="0" step=".05" value="0"><span id="replay-clock">00:00.000</span>
+        <select id="replay-rate" aria-label="Replay speed"><option value=".25">¼×</option><option value=".5">½×</option><option value="1" selected>1×</option></select>
+        <select id="replay-camera" aria-label="Replay camera"><option value="chase">Chase</option><option value="cockpit">Cockpit</option><option value="hood">Hood</option><option value="orbit">Orbit</option><option value="trackside">Trackside</option></select>
       </div>
       <section class="garage" id="garage" aria-label="Vehicle garage" hidden>
         <div class="garage-panel">
@@ -116,7 +130,11 @@
   <dialog id="settings-dialog">
     <form method="dialog" class="dialog-body">
       <header><div><small>PROJECT APEX DRIVE</small><h2>Settings</h2></div><button class="text-btn close" value="close" aria-label="Close settings">×</button></header>
-      <label>Graphics quality <select id="quality"><option value="performance">Performance</option><option value="balanced" selected>Balanced</option><option value="high">High</option></select></label>
+      <label>Graphics quality <select id="quality"><option value="performance">Low</option><option value="balanced" selected>Medium</option><option value="high">High</option><option value="ultra">Ultra</option></select></label>
+      <label>Track weather <select id="weather"><option value="clear">Clear</option><option value="overcast">Overcast</option><option value="lightRain">Light Rain</option><option value="rain">Rain</option></select></label>
+      <label>Personal best ghost <input type="checkbox" id="ghost-enabled" checked></label>
+      <label>Hide driving HUD <input type="checkbox" id="hide-hud"></label>
+      <label>Display mode <button id="fullscreen" class="quiet" type="button">Toggle fullscreen</button></label>
       <label>Vehicle audio <input id="engine-volume" type="range" min="0" max="1" value=".72" step=".01"></label>
       <label>Instrument backlight <input id="dial-lighting" type="range" min="0" max="1" value=".35" step=".05"></label>
       <label>Mouse look sensitivity <input id="sensitivity" type="range" min="0.6" max="2" step="0.1" value="1"></label>
@@ -136,7 +154,7 @@
         <p id="bindings-status" role="status"></p>
         <button class="quiet" id="restore-bindings" type="button">Restore default bindings</button>
       </details>
-      <small id="setting-note">Change transmission while stopped.</small>
+      <small id="setting-note">Change transmission while stopped. Select weather in the garage. F2 shows estimated tire state. Gamepad: left stick, RT throttle, LT brake, A handbrake.</small>
     </form>
   </dialog>
   <dialog id="controls-dialog">

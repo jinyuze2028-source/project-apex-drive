@@ -21,7 +21,7 @@ try{
   const system=await browser.newBrowserCDPSession();
  const page=await browser.newPage({viewport:{width:1966,height:1206},deviceScaleFactor:1});
  const preset=process.env.APEX_QUALITY??'balanced';
- assert.ok(['balanced','performance','high'].includes(preset));
+ assert.ok(['balanced','performance','high','ultra'].includes(preset));
  await page.addInitScript(quality=>localStorage.setItem('apex.drive.settings',JSON.stringify({quality,sensitivity:1})),preset);
  page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});
  page.on('response',r=>{if(r.status()>=400&&!r.url().endsWith('favicon.ico'))errors.push(r.url())});
@@ -34,7 +34,7 @@ try{
   const photo=await page.evaluate(offset=>{const {visual,camera,scene,renderer,T}=window.apexDiagnostics.inspect;const c=camera.clone();const pos=visual.group.position;c.position.copy(pos).add(new T.Vector3(...offset));c.lookAt(pos.x,pos.y+.15,pos.z);c.fov=41;c.updateProjectionMatrix();renderer.render(scene,c);return renderer.domElement.toDataURL('image/jpeg',.94).split(',')[1]},offset);
   writeFileSync(dir+name+'.jpg',Buffer.from(photo,'base64'));
  }
- await page.keyboard.press('Escape');await page.keyboard.press('i');
+ await page.keyboard.press('Escape');await page.locator('[data-camera=cockpit]').click();await page.keyboard.press('i');
  await page.waitForFunction(()=>window.apexDiagnostics.inspect.audio?.ready===true);
  await page.evaluate(()=>{
    const {audio}=window.apexDiagnostics.inspect,context=audio.context;
@@ -140,7 +140,7 @@ try{
    if(status.dev>8||t>duration+300)throw Error(JSON.stringify(status));
  }
  const report=await page.evaluate(()=>{window.apexDiagnostics.setTestDriver(undefined);const {ms,...r}=window.results;const sort=[...ms].sort((a,b)=>a-b);
- return {...r,fps:1000*ms.length/ms.reduce((s,v)=>s+v,0),p95ms:sort[Math.floor(ms.length*.95)],p99ms:sort[Math.floor(ms.length*.99)],slowFrames:ms.filter(v=>v>32).length}});
+ return {...r,fps:1000*ms.length/ms.reduce((s,v)=>s+v,0),p95ms:sort[Math.floor(ms.length*.95)],p99ms:sort[Math.floor(ms.length*.99)],onePercentLowFps:1000/ (sort.slice(-Math.max(1,Math.ceil(sort.length*.01))).reduce((a,v)=>a+v,0)/Math.max(1,Math.ceil(sort.length*.01))),slowFrames:ms.filter(v=>v>32).length}});
  const cdp=await page.context().newCDPSession(page);await cdp.send('Performance.enable');const perf=await cdp.send('Performance.getMetrics');
  const resources=await page.evaluate(()=>{const {renderer}=window.apexDiagnostics.inspect;return {geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures,drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles};});
  const memory=await cdp.send('Runtime.getHeapUsage');
@@ -155,4 +155,20 @@ try{
  if(duration>=160)assert.ok(report.centerlineProgress>=1,'The driver must complete the mountain loop');
  if(duration>=350)assert.ok(session.count>=2&&session.wearDeposits>2000&&resourceSamples.some(r=>r.audio.state==='running'&&r.audio.rms>.003),JSON.stringify(session));
  if(duration>=300)assert.ok(report.switches>=12 && report.centerlineProgress>=1 && report.sections['Braking straight'].braking && report.sections['Downhill esses'].underPowerInBend);
+ if(requiredLaps>=1){
+   const stored=await page.evaluate(()=>{const {reference,laps}=window.apexDiagnostics.inspect;return {seconds:reference?.seconds,frames:reference?.frames.length,lap: laps.best};});
+   assert.ok(stored.frames>42&&Math.abs(stored.seconds-stored.lap)<.01,JSON.stringify(stored));
+   await page.keyboard.press('Escape');
+   await page.locator('#replay-mode').click();
+   await page.locator('#replay-time').fill('60');
+   await page.waitForTimeout(300);
+   await page.screenshot({path:dir+'actual-lap-replay.jpg',quality:92});
+   await page.locator('#replay-tools [data-close-presentation]').click();
+   await page.reload({waitUntil:'domcontentloaded'});
+   await page.waitForFunction(()=>window.apexDiagnostics?.inspect.reference?.seconds>0,null,{timeout:120000});
+   const restored=await page.evaluate(()=>window.apexDiagnostics.inspect.reference.seconds);
+   assert.equal(restored,stored.seconds);
+   writeFileSync(dir+'ghost-record.json',JSON.stringify({stored,restored},null,2));
+ }
+
 }finally{await browser.close()}

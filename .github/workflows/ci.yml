@@ -1,5 +1,6 @@
 name: Project checks
 on:
+  workflow_dispatch:
   pull_request:
     branches: [main, develop]
   push:
@@ -30,3 +31,5 @@ jobs:
           fi
       - run: npm run build
       - run: npm test
+      - run: npm run test:handling
+      - run: node scripts/quality-physics.mjs

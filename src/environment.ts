@@ -327,8 +327,8 @@ export async function buildEnvironment(scene: T.Scene, world: RAPIER.World, rend
 
   placeTurnSigns(scene);
   placeCheckpointMarkers(scene,wear);
-  return (eye:T.Vector3)=>{
-    for(const m of vergeCells){const sphere=m.boundingSphere!;m.visible=eye.distanceToSquared(sphere.center)<(110+sphere.radius)**2;}
+  return (eye:T.Vector3,detail=1)=>{
+    for(const m of vergeCells){const sphere=m.boundingSphere!;m.visible=eye.distanceToSquared(sphere.center)<(110*detail+sphere.radius)**2;}
     for(const r of railCells){r.beam.visible=r.center.distanceToSquared(eye)<175*175;r.far.visible=!r.beam.visible;}
     updateForest(eye);
   };

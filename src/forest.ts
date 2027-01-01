@@ -9,11 +9,11 @@ type Batch={geometry:T.BufferGeometry;material:T.Material;level:number;species:n
 function distantCrown(){
   const pos:number[]=[],col:number[]=[];
   // Interleaved asymmetric whorls retain an opaque crown silhouette from any direction.
-  for(let tier=0;tier<4;tier++)for(let j=0;j<7;j++){
-    const y=.13+tier*.16,rad=.20-tier*.029,angle=j*Math.PI*2/7+tier*.81;
+  for(let tier=0;tier<7;tier++)for(let j=0;j<8;j++){
+    const y=.12+tier*.122,rad=.22*Math.pow(1-y,.72),angle=j*Math.PI*2/8+tier*.81;
     const point=(a:number,k:number,h:number)=>[Math.cos(a)*rad*k,h,Math.sin(a)*rad*k];
-    const a=point(angle,1+.12*Math.sin(j*7+tier),y),b=point(angle+.90,1,y+.018*Math.cos(j*3));
-    pos.push(...a,.005,y+.39,0,...b);const v=.74+.22*Math.cos(angle+.4);
+    const a=point(angle,1+.20*Math.sin(j*7+tier),y),b=point(angle+.79,.87+.16*Math.cos(j*4+tier),y+.026*Math.cos(j*3));
+    pos.push(...a,.015*Math.sin(tier),Math.min(1,y+.23),.008,...b);const v=.74+.22*Math.cos(angle+.4);
     for(const lum of [.74,1.16,.79])col.push(.063*v*lum,.116*v*lum,.069*v*lum);
   }
   const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(pos,3));g.setAttribute('color',new T.Float32BufferAttribute(col,3));g.computeVertexNormals();return g;

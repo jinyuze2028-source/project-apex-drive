@@ -1,12 +1,13 @@
 import {launchTestBrowser} from './test-browser.mjs';
 import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
+const [port='4177',output='test-evidence/view-physics.json',vehicle='r35']=process.argv.slice(2);
 const browser=await launchTestBrowser();
 const traces=[];
 try{
  for(const view of ['cockpit','chase']){
   const page=await browser.newPage();
-  await page.goto('http://127.0.0.1:4177/?diagnostics&vehicle=r35');
+  await page.goto('http://127.0.0.1:'+port+'/?diagnostics&vehicle='+vehicle);
   await page.waitForFunction(()=>window.apexDiagnostics&&document.querySelector('#stage')?.dataset.ready==='true',null,{timeout:120000});
   await page.locator('#pause').evaluate(b=>b.click());
   await page.locator('[data-camera='+view+']').evaluate(b=>b.click());
@@ -25,6 +26,6 @@ try{
   traces.push(trace);await page.close();
  }
  assert.deepEqual(traces[0],traces[1]);
- writeFileSync('../../work/r35-guide/view-physics.json',JSON.stringify({samples:traces[0].length,identical:true,traces},null,2));
+ writeFileSync(output,JSON.stringify({samples:traces[0].length,identical:true,traces},null,2));
  console.log('45 matched physical samples in cockpit and chase.');
 }finally{await browser.close();}

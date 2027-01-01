@@ -5,6 +5,13 @@ export class Mirrors{
   private target=new T.WebGLRenderTarget(448,144,{depthBuffer:true});
   private camera=new T.PerspectiveCamera(30,448/144,.22,970);
   private nextRefresh=0;
+  private interval=140;
+  setQuality(quality:string){
+    const width=quality==='performance'?320:quality==='ultra'?704:quality==='high'?576:448;
+    this.target.setSize(width,Math.round(width*144/448));
+    this.interval=quality==='performance'?200:quality==='ultra'?85:quality==='high'?110:140;
+    this.nextRefresh=0;
+  }
   private rear=new T.Quaternion().setFromAxisAngle(new T.Vector3(0,1,0),Math.PI);
   private surface=new T.MeshBasicMaterial({map:this.target.texture,side:T.DoubleSide,toneMapped:true});
   dispose(){this.target.dispose();this.surface.dispose();}
@@ -20,7 +27,7 @@ export class Mirrors{
   }
   update(renderer:T.WebGLRenderer,scene:T.Scene,body:T.Group,now:number){
     if(now<this.nextRefresh)return;
-    this.nextRefresh=now+140;
+    this.nextRefresh=now+this.interval;
     this.camera.position.set(0,.65,2.27).applyQuaternion(body.quaternion).add(body.position);
     this.camera.quaternion.copy(body.quaternion).multiply(this.rear);
     const current=renderer.getRenderTarget(),shadows=renderer.shadowMap.autoUpdate;

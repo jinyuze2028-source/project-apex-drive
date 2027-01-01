@@ -13,3 +13,7 @@ The repository's MIT license applies to original Project Apex Drive source code.
 | Runtime and development libraries | Licenses provided by the packages in [package-lock.json](package-lock.json) | npm installs the dependencies. |
 
 The screenshots show this simulator and contain depictions of the credited models. The two base car GLBs are kept outside Git. Run `npm run assets:fetch` to download the exact published files and verify their SHA-256 hashes against [vehicle-assets.json](scripts/vehicle-assets.json). If the pinned deploy becomes unavailable, use a local copy matching the manifest in `public/assets/`. A raw upstream model requires adaptation before the simulator can use it.
+
+## 0.2.0 additions
+
+The wet asphalt shader, grass motion, garage fixtures, generated tire spray, ghost visualization and lap record format are original project code. Rain and surface audio use generated noise from the existing synthesis pipeline. The existing credited CC BY 4.0 vehicle meshes and CC0 environmental textures are reused. No new downloaded third-party asset is required.

@@ -1,4 +1,5 @@
 import {rallyModes,surfaces,wheelTelemetry} from './rally-dynamics.ts';
+import {advanceTire,freshTire} from './tire-state.ts';
 import {WiperMotor} from './wiper.ts';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Quaternion, Vector3 } from 'three';
@@ -48,7 +49,10 @@ export class Vehicle {
   travelled = 0;
   contacts = 0;
   readonly tireTelemetry=Array.from({length:4},()=>({contact:false,surface:'asphalt' as keyof typeof surfaces,slipAngle:0,load:0,use:0}));
+  readonly tireStates=Array.from({length:4},freshTire);
+  wetness=0;
   private readonly tireGrip=[1,1,1,1];
+  private readonly longitudinalDemand=[0,0,0,0];
   steer = 0;
   speed = 0;
   signedSpeed = 0;
@@ -197,7 +201,9 @@ export class Vehicle {
     this.deliveredFrontShare=0;
     this.absActive=false;
     this.rackVelocity = 0;
-    this.tireGrip.fill(1);
+    this.tireGrip.fill(1);this.longitudinalDemand.fill(0);
+    if(restart)this.tireStates.forEach(state=>Object.assign(state,freshTire()));
+    for(const state of this.tireTelemetry)Object.assign(state,{contact:false, surface:'asphalt', slipAngle:0,load:0,use:0});
     for (const w of this.wheelState) {
       w.length = w.previousLength = this.spec.suspensionRest;
       w.steer = w.previousSteer = w.spin = w.previousSpin = 0;
@@ -306,7 +312,8 @@ export class Vehicle {
     const reverseLimit = this.gear < 0 ? Math.min(1, Math.max(0, ((spec.transmission?.reverseSpeed ?? 9) - stableSpeed) / 3)) : 1;
     const engineForce = torque * ratio * spec.finalDrive * spec.drivelineEfficiency / spec.radius * reverseLimit * Math.sign(this.gear);
     const parking = !this.running && this.speed < .4;
-    const coast = this.running && this.gear !== 0 && this.speed > .75 && gas === 0 ? .75 + stableSpeed * .017 : 0;
+    // Engine coast is a force (N), converted to a per-step impulse.
+    const coast = this.running && this.gear !== 0 && this.speed > .75 && gas === 0 ? (90 + stableSpeed * 2.04)*dt : 0;
 
     const steerLimit = interpolate(spec.steering.lock, this.speed * 3.6) * Math.PI / 180;
     const wheelbase = Math.abs(spec.wheels[0].z - spec.wheels[2].z);
@@ -325,7 +332,7 @@ export class Vehicle {
     const direction = Math.sign(this.steer);
     this.tcActive = false;
     this.absActive = false;
-    if(spec.awd)this.tireTelemetry.forEach((_,i)=>{this.tireTelemetry[i]=wheelTelemetry(this,i);});
+    this.tireTelemetry.forEach((state,i)=>Object.assign(state,wheelTelemetry(this,i,dt)));
     if (spec.awd) {
       // A rear-biased virtual clutch transfers torque when the rear tires are loaded
       // laterally, have reduced surface grip or lose contact. Torque is conserved.
@@ -346,22 +353,22 @@ export class Vehicle {
     let frontDrive=0,rearDrive=0;
     for (let i = 0; i < spec.wheels.length; i++) {
       const wheel = spec.wheels[i];
-      const onGrass = (controller.wheelGroundObject(i)?.friction() ?? 1) < .5;
       const baseGrip=wheel.front?spec.tires.frontGrip:spec.tires.rearGrip;
-      let effectiveGrip=onGrass?spec.tires.grassGrip:baseGrip;
-      if(spec.awd){
-        const state=this.tireTelemetry[i],mode=rallyModes[this.assistMode];
-        // Continuous post-peak envelope, with Rapier retaining all tire impulse solving.
-        const sliding=1-Math.exp(-Math.max(0,state.slipAngle-.075)*3.2);
-        const loadFactor=Math.max(.91,Math.min(1.04,1-.045*(state.load/(spec.mass*9.81/4)-1)));
-        const target=baseGrip*surfaces[state.surface].grip*(1-(1-mode.slide)*sliding)*loadFactor;
-        this.tireGrip[i]=ramp(this.tireGrip[i],target,14,dt);effectiveGrip=this.tireGrip[i];
-      }
+      const state=this.tireTelemetry[i], tire=this.tireStates[i];
+      const previousDemand=this.longitudinalDemand[i];
+      advanceTire(tire,{...state,baseGrip,nominalLoad:spec.mass*9.81/4,postPeak:spec.awd?rallyModes[this.assistMode].slide:.91,
+        loadSensitivity:spec.awd?.045:.018,longitudinalDemand:previousDemand,speed:stableSpeed,wetness:this.wetness},dt);
+      const surfaceGrip=state.surface==='grass'&&!spec.awd?spec.tires.grassGrip:baseGrip*surfaces[state.surface].grip;
+      const wetFactor=1-this.wetness*(state.surface==='paint'?.38:state.surface==='grass'?.28:.25);
+      const target=surfaceGrip*tire.grip*wetFactor;
+      this.tireGrip[i]=ramp(this.tireGrip[i],target,14,dt);
+      const effectiveGrip=this.tireGrip[i];
       controller.setWheelFrictionSlip(i,effectiveGrip);
       const frontSteering = direction * Math.atan(wheelbase / (radius + direction * wheel.x));
       controller.setWheelSteering(i, wheel.front ? frontSteering : 0);
       // Rapier's tangential brake value is a per-step impulse cap, in N·s.
       let wheelBrake = brake * (wheel.front ? spec.brakes.frontTorque : spec.brakes.rearTorque) / spec.radius * dt;
+      const requestedBrake=wheelBrake;
       const normalLoad=controller.wheelSuspensionForce(i) ?? 0;
       const grip = normalLoad * effectiveGrip;
       const lateral = Math.min(grip, Math.abs(controller.wheelSideImpulse(i) ?? 0) / dt);
@@ -370,9 +377,16 @@ export class Vehicle {
         const limit=available*dt*1.08;
         this.absActive ||= wheelBrake>limit;
         wheelBrake=Math.min(wheelBrake,limit);
+      }else if(controller.wheelIsInContact(i)&&this.speed>3){
+        // The ray wheel has no rotational lock dynamics. Bound brake demand by
+        // longitudinal adhesion; the solver still resolves combined contact impulses.
+        const peak=grip*dt;
+        const lock=wheelBrake>peak*1.08?1-.13*this.wetness:1;
+        wheelBrake=Math.min(wheelBrake,peak*lock);
       }
       controller.setWheelBrake(i, wheelBrake + coast + (wheel.front ? 0 : (handbrake || parking ? spec.brakes.handbrakeTorque / spec.radius * dt : 0)));
       let drive = engineForce * .5 * (wheel.front ? this.frontTorqueShare : 1-this.frontTorqueShare);
+      this.longitudinalDemand[i]=drive-(requestedBrake+coast+(wheel.front?0:(handbrake||parking?spec.brakes.handbrakeTorque/spec.radius*dt:0)))/dt*Math.sign(this.signedSpeed);
       if (this.tractionControl && (wheel.front ? Boolean(spec.awd) : true) && controller.wheelIsInContact(i)) {
         this.tcActive ||= Math.abs(drive) > available + 30;
         drive = Math.sign(drive) * Math.min(Math.abs(drive), available);
