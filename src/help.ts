@@ -14,7 +14,10 @@ const names:Record<string,[string,string]>={
   dial:['Instrument brightness','仪表亮度'],arms:['Driver arms','驾驶员手臂'],abs:['ABS','防抱死制动'],
 };
 const settingInfo:Record<string,[string,string,string]>={
-  quality:['Balanced','Caps drawing resolution and shadow detail. Performance 1440×900 / 768 shadow, Balanced 1920×1080 / 1024, High 2560×1440 / 2048. Actual resolution also follows window size.','控制渲染分辨率与阴影精度。性能 1440×900 / 768，平衡 1920×1080 / 1024，高画质 2560×1440 / 2048。实际分辨率同时受窗口大小限制。'],
+  quality:['Medium','Low, Medium, High and Ultra adjust rendering resolution, shadow maps, mirror detail and roadside visibility. Actual rendering also follows window size.','低、中、高、极高画质调节分辨率、阴影、后视镜与路边植被显示距离。实际分辨率同时受窗口大小限制。'],
+  weather:['Clear','Choose a preset in the garage. Rain reduces grip and has separate lap records.','在车库选择天气。雨天降低抓地力，并单独记录圈速。'],
+  'ghost-enabled':['true','Displays a translucent personal best ghost after a valid lap. Delta uses track progress.','完成有效圈后显示个人最佳幽灵车。实时差值按照赛道进度匹配。'],
+  'hide-hud':['false','Hides driving overlays while keeping physical instruments visible.','隐藏驾驶 HUD，保留实体仪表。'],
   'engine-volume':['.72','0–1. Controls vehicle sound, including engine and tire sound. Higher is louder.','0–1。控制车辆声音，包括发动机与轮胎。越高越响。'],
   'dial-lighting':['.35','0–1. Higher brightens powered instrument illumination.','0–1。越高，有电状态下的仪表照明越亮。'],
   sensitivity:['1','0.6–2. Mouse look speed. Higher turns the view faster.','0.6–2。鼠标观察速度，调高后镜头转动更快。'],
@@ -65,7 +68,7 @@ export function controlReference(car:Vehicle,visual:VehicleVisual,zh=false){
   else actions.push('parking','key','shift');
   if(visual.hitTargets.some(m=>m.userData.action==='dial'))actions.push('dial');
   const manual=zh?'手动模式才接受升降挡。F40 左键操作钥匙或换挡杆，Shift 左键反向操作。':'Shift keys operate in manual. On the F40, click the ignition key or lever to advance and Shift-click to move back.';
-  return basics+'\n\n'+actions.map(action=>cockpitHint(car,visual,action,zh)).join('\n')+'\n\n'+manual;
+  return basics+'\n'+(zh?'标准手柄：左摇杆转向，RT 油门，LT 刹车，A 手刹。暂停菜单可进入摄影或有效圈回放。':'Standard gamepad: left stick steering, RT throttle, LT brake, A handbrake. Pause for Photo mode or valid-lap Replay.')+'\n\n'+actions.map(action=>cockpitHint(car,visual,action,zh)).join('\n')+'\n\n'+manual;
 }
 type Host={
   car:()=>Vehicle;visual:()=>VehicleVisual;garage:()=>boolean;

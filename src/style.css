@@ -215,3 +215,17 @@ dialog::backdrop{background:#07090dc9}
   .stage-toolbar{gap:4px}
   .stage-toolbar .view-group button{padding-inline:5px}
 }
+
+#rain-glass{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2}
+#rain-glass[hidden]{display:none}
+#live-delta{font:600 .78rem ui-monospace,monospace;padding:.25rem .75rem;color:#aeb9c1}
+#live-delta[data-gain="gain"]{color:#9cddbe}
+#live-delta[data-gain="loss"]{color:#efb2a4}
+.stage.hud-hidden :is(.stage-toolbar,#lap-panel,#minimap,#telemetry,.car-status,#debug-panel,#control-notification){visibility:hidden}
+
+.presentation-tools{position:absolute;z-index:9;bottom:12px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:12px;max-width:95%;padding:10px 12px;background:#151a22eb;border:1px solid #515c65;border-radius:5px;color:#e9edf0;font-size:12px;flex-wrap:wrap}
+.presentation-tools[hidden]{display:none}
+.presentation-tools label{display:flex;align-items:center;gap:5px}
+.presentation-tools input[type=range]{max-width:125px}
+#replay-clock{display:inline-block;width:6.8rem;text-align:center;font-variant-numeric:tabular-nums;white-space:nowrap}
+#replay-play{min-width:4.4rem}

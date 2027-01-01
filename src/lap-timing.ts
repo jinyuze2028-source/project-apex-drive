@@ -83,6 +83,7 @@ type LapRecapHold=
 
 export class LapTiming {
   count=0;
+  lapSerial=0;
   best:number|null=null;
   last:number|null=null;
   progress=0;
@@ -385,6 +386,7 @@ export class LapTiming {
           }else{
             this.lastLapHold=null;
           }
+          this.lapSerial++;
           this.began=when;
           this.sectorBegan=when;
           this.distance=this.peak=0;

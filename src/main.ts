@@ -1,3 +1,6 @@
+import {GhostCar,LapRecorder,loadReplay,saveReplay,referenceTime,replayFrame,ghostStride,type LapReplay} from './ghost.ts';
+import {isWeather,weatherPresets,roadWetness,RainEffects,type WeatherId} from './weather.ts';
+import {vegetationTime} from './roadside.ts';
 import {ChaseCamera,type ChasePreset} from './chase-camera.ts';
 import {installStartingGantry} from './start-gantry.ts';
 import {LapTiming,lapTime,sectorDelta,sectorTime,type SectorRating} from './lap-timing.ts';
@@ -21,13 +24,14 @@ import { startLine, courseLength, nearestStation, section, stations, type Statio
 import { noInput, stepTime, Vehicle, type DriverInput } from './vehicle.ts';
 
 type View = 'cockpit' | 'chase' | 'hood' | 'orbit';
-type Quality = 'performance' | 'balanced' | 'high';
+type Quality = 'performance' | 'balanced' | 'high' | 'ultra';
 
 const views: View[] = ['cockpit', 'chase', 'hood'];
 const presets = {
   performance: { pixels: 1440, height: 900, shadows: 768, span: 26 },
   balanced: { pixels: 1920, height: 1080, shadows: 1024, span: 26 },
   high: { pixels: 2560, height: 1440, shadows: 2048, span: 32 },
+  ultra: { pixels: 2880, height: 1620, shadows: 3072, span: 36 },
 } as const;
 const byId = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
 const stage = byId('stage');
@@ -39,14 +43,14 @@ const sensitivityField = byId<HTMLInputElement>('sensitivity');
 const loading = byId('loading');
 const shell=document.querySelector<HTMLElement>('.shell')!;
 const trackId='alpine-proving-ground-v1';
-const lapKey=(id:VehicleId)=>'apex.laps.'+trackId+'.'+id;
-function loadRecords(id:VehicleId){
+const lapKey=(id:VehicleId,weather:WeatherId)=>'apex.laps.v2.'+trackId+'.'+id+'.'+weather;
+function loadRecords(id:VehicleId,weather:WeatherId){
   const laps=new LapTiming();
-  try{laps.restore(JSON.parse(localStorage.getItem(lapKey(id))??'null'));}catch{}
+  try{laps.restore(JSON.parse(localStorage.getItem(lapKey(id,weather))??'null'));}catch{}
   return laps;
 }
-function saveRecords(id:VehicleId,laps:LapTiming){
-  try{localStorage.setItem(lapKey(id),JSON.stringify(laps.records()));}catch{}
+function saveRecords(id:VehicleId,weather:WeatherId,laps:LapTiming){
+  try{localStorage.setItem(lapKey(id,weather),JSON.stringify(laps.records()));}catch{}
 }
 
 function storeSettings(quality: Quality, sensitivity: number) {
@@ -118,6 +122,8 @@ function makeMinimap() {
 
 async function start() {
   const params=new URLSearchParams(location.search);
+  let weather:WeatherId='clear';
+  try{const saved=localStorage.getItem('apex.weather');if(isWeather(saved))weather=saved;}catch{}
   const diagnostic=import.meta.env.DEV&&params.has('diagnostics');
   let currentVehicle:VehicleId='f40';
   try{
@@ -127,6 +133,9 @@ async function start() {
   let inGarage=!diagnostic||params.has('garage');
   let selecting=false,switching=false;
   shell.dataset.mode=inGarage?'garage':'track';
+  const manager=T.DefaultLoadingManager;
+  manager.onProgress=(_url,loaded,total)=>{if(!loading.classList.contains('error'))byId('load-detail').textContent=loaded+' / '+total+' resources loaded';};
+  manager.onError=()=>{if(stage.dataset.ready==='true')return;loading.hidden=false;loading.classList.add('error');loading.querySelector('strong')!.textContent='A game asset could not load';byId('load-detail').textContent='Check the connection and retry.';byId('load-retry').hidden=false;};
   const renderer = new T.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.035;
@@ -170,14 +179,49 @@ async function start() {
   let visual:VehicleVisual = await vehicles[currentVehicle].build();
   const [,skydome,updateVegetation]=await Promise.all([visual.load(), skyPromise,environmentReady]);
   const marks=new TireMarks(scene,wear);
-  let laps=loadRecords(currentVehicle);
+  let laps=loadRecords(currentVehicle,weather);
+  const rainEffects=new RainEffects(scene,stage);
+  const recorder=new LapRecorder();
+  let ghost=new GhostCar(visual);scene.add(ghost.group);
+  let reference:LapReplay|null=null;
+  let latestReplay:LapReplay|null=null;
+  let loadGeneration=0;
+  let ghostEnabled=true;
+  try{ghostEnabled=localStorage.getItem('apex.ghost')!=='false';}catch{}
+  async function refreshReference(){
+    const generation=++loadGeneration;
+    reference=null;latestReplay=null;recorder.clear();ghost.group.visible=false;
+    const loaded=await loadReplay(lapKey(currentVehicle,weather));
+    if(generation===loadGeneration&&loaded&&laps.best!==null&&Math.abs(loaded.seconds-laps.best)<.01)reference=loaded;
+  }
+  void refreshReference();
+  function syncWeather(){
+    const config=weatherPresets[weather];
+    car.wetness=roadWetness.value=config.wetness;
+    sun.intensity=config.sun;rim.intensity=config.ambient;
+    scene.environmentIntensity=config.environment;
+    skydome.material.color.setHex(config.sky);
+    const fog=scene.fog as T.Fog;fog.color.setHex(config.fog);fog.near=config.near;fog.far=config.far;
+    byId('weather-label').textContent=config.label;
+  }
+  syncWeather();
   const gantry=installStartingGantry(scene);
   const showroom=new Showroom(scene.environment);
   function driveStep(input:DriverInput){
     car.update(input);visual.popups.step(stepTime);gantry.signal.step(stepTime);marks.update(car);
-    const count=laps.count;
+    const count=laps.count,serial=laps.lapSerial;
     laps.step(car.current.position,car.direction,car.signedSpeed,stepTime);
-    if(laps.count!==count)saveRecords(currentVehicle,laps);
+    if(laps.count!==count){
+      const finished=recorder.finish(laps.last!,car);
+      if(finished){
+        latestReplay=finished;
+        if(laps.last===laps.best){reference=finished;loadGeneration++;void saveReplay(lapKey(currentVehicle,weather),finished);}
+      }
+      saveRecords(currentVehicle,weather,laps);
+    }
+    if(laps.lapSerial!==serial)recorder.start(car);
+    else if(laps.status!=='running')recorder.clear();
+    else if(laps.current!==null)recorder.sample(laps.current,laps.progress,car);
   }
   let groundContact=groundShadow(scene,car);
   (inGarage?showroom.scene:scene).add(visual.group);
@@ -195,6 +239,12 @@ async function start() {
   let view: View = 'chase';
   let { quality, sensitivity } = loadSettings();
   let paused = false;
+  let presentation:'photo'|'replay'|null=null;
+  let presentationView:View='chase',replayTime=0,replayPlaying=false;
+  let playingLap:LapReplay|null=null;
+  const replayPose=new Float32Array(ghostStride);
+  let replayTrackside=false;
+  const replayPosition=new T.Vector3(),replayRotation=new T.Quaternion();
   let launched = false;
   let looking = false;
   let lookYaw = 0, lookPitch = -.195, gearLook = false;
@@ -238,6 +288,7 @@ async function start() {
   function applyQuality(value: Quality) {
     quality = value;
     const { shadows, span } = presets[quality];
+    visual.mirrors.setQuality(quality);
     sun.shadow.mapSize.set(shadows, shadows);
     if (sun.shadow.map) {
       sun.shadow.map.dispose();
@@ -280,6 +331,7 @@ async function start() {
     byId('pause-layer').hidden = !paused;
     setText(byId('pause'), paused ? 'Resume' : 'Pause');
     stage.dataset.paused = String(next);
+    if(next){const replayButton=byId<HTMLButtonElement>('replay-mode');replayButton.disabled=!(latestReplay||reference);replayButton.title=replayButton.disabled?'Complete a valid lap to unlock replay':'';}
     if (next) byId('resume').focus();
     else stage.focus({ preventScroll: true });
     sinceUI = 1;
@@ -308,7 +360,7 @@ async function start() {
 
   function reset(restart = false) {
     car.reset(restart);
-    laps.cancel();
+    laps.cancel();recorder.clear();ghost.group.visible=false;
     if(restart){marks.clear();visual.popups.reset();gantry.signal.reset();restoreAssist();}else marks.disconnect();
     accumulator = 0;
     lookYaw = 0; lookPitch = -.195;gearLook=false;
@@ -533,6 +585,7 @@ async function start() {
   function showDialog(dialog: HTMLDialogElement) {
     keys.clear();
     looking = false;
+    byId<HTMLSelectElement>('weather').disabled=!inGarage;
     transmission.value = car.automatic ? 'auto' : 'manual';
     transmission.disabled = car.speed > .6;
     byId('assist-row').hidden=!car.spec.awd;
@@ -550,7 +603,7 @@ async function start() {
   timerPanel.hidden=!timingVisible.checked;
   timingVisible.addEventListener('change',()=>{timerPanel.hidden=!timingVisible.checked;try{localStorage.setItem('apex.timing',timerPanel.hidden?'hidden':'shown');}catch{}});
   summary.addEventListener('click',()=>{timerDetails.hidden=!timerDetails.hidden;summary.setAttribute('aria-expanded',String(!timerDetails.hidden));sinceUI=1;stage.focus({preventScroll:true});});
-  byId('reset-timer').addEventListener('click',()=>{laps.reset();saveRecords(currentVehicle,laps);sinceUI=1;stage.focus({preventScroll:true});});
+  byId('reset-timer').addEventListener('click',()=>{laps.reset();recorder.clear();reference=null;latestReplay=null;loadGeneration++;void saveReplay(lapKey(currentVehicle,weather),null);saveRecords(currentVehicle,weather,laps);sinceUI=1;stage.focus({preventScroll:true});});
   const timerFields=Object.fromEntries(['state','current','count','progress','last','best','theo','history'].map(k=>[k,byId('lap-'+k)]));
   const sectorBanner=byId('sector-banner');
   const sectorCells=[0,1,2].map(i=>{
@@ -576,6 +629,10 @@ async function start() {
     if(timerPanel.dataset.status!==laps.status)timerPanel.dataset.status=laps.status;
     setText(timerFields.state,laps.status==='running'?'Lap '+(laps.count+1):laps.status==='invalid'?laps.reason:'Cross start line');
     setText(timerFields.current,lapTime(laps.current));
+    const delta=reference&&laps.current!==null?laps.current-referenceTime(reference,laps.progress):null;
+    const liveDelta=byId('live-delta');
+    setText(liveDelta,delta===null?'Δ —':'Δ '+(delta>=0?'+':'')+delta.toFixed(3)+' s');
+    liveDelta.dataset.gain=delta===null?'neutral':delta<0?'gain':'loss';
     const display=laps.sectorDisplay();
     const usesBestSectorRef=display.refKinds.some(k=>k==='bestSector');
     let bannerText='',bannerKind='';
@@ -633,7 +690,7 @@ Input        ${driverInput().steer.toFixed(2)}
 Radius v/ω   ${Math.abs(car.body.angvel().y)>.02?(car.speed/Math.abs(car.body.angvel().y)).toFixed(1)+' m':'—'}
 Torque F/R   ${Math.round(car.deliveredFrontShare*100)} / ${Math.round((1-car.deliveredFrontShare)*100)} %
 TC / ABS     ${car.tcActive} / ${car.absActive}
-${car.spec.awd?car.tireTelemetry.map((w,i)=>['FL','FR','RL','RR'][i]+' '+w.surface+' '+(w.slipAngle*180/Math.PI).toFixed(1)+'° '+(w.contact?'contact':'air')).join('\n')+'\nSlip angle is estimated from contact-point velocity.':''}`);
+${car.tireTelemetry.map((w,i)=>{const t=car.tireStates[i];return ['FL','FR','RL','RR'][i]+' '+w.surface+' '+(w.contact?'contact':'air')+' '+t.temperature.toFixed(0)+'°C '+(100*t.wear).toFixed(2)+'% wear\n  α '+(w.slipAngle*180/Math.PI).toFixed(1)+'°  κ~ '+(t.longitudinalSlip*100).toFixed(1)+'%  mix '+t.combinedSlip.toFixed(2)+'  grip '+t.grip.toFixed(2)+'  patch~ '+(t.patchArea*10000).toFixed(0)+' cm²';}).join('\n')}\nEstimated slip, patch, heat and wear.`);
     }
     const located = mode.update(car);
     updateLaps();
@@ -706,7 +763,7 @@ ${car.spec.awd?car.tireTelemetry.map((w,i)=>['FL','FR','RL','RR'][i]+' '+w.surfa
       }
     }
     snapView = false;
-    skydome.position.copy(camera.position);updateVegetation(camera.position);
+    skydome.position.copy(camera.position);updateVegetation(camera.position,quality==='performance'?.64:quality==='ultra'?1.25:1);
 
     const texel=2*sun.shadow.camera.right/sun.shadow.mapSize.x;
     shadowAnchor.copy(position);
@@ -719,11 +776,14 @@ ${car.spec.awd?car.tireTelemetry.map((w,i)=>['FL','FR','RL','RR'][i]+' '+w.surfa
   let testDriver: (()=>DriverInput) | undefined;
   function driverInput(): DriverInput {
     if(import.meta.env.DEV && testDriver)return testDriver();
+    const pads=navigator.getGamepads?.()??[];
+    const pad=Array.from(pads).find(p=>p?.connected&&p.mapping==='standard');
+    const deadzone=(value:number)=>Math.abs(value)<.1?0:Math.sign(value)*(Math.abs(value)-.1)/.9;
     return {
-      throttle: Number(keys.has('KeyW') || keys.has('ArrowUp')),
-      brake: Number(keys.has('KeyS') || keys.has('ArrowDown')),
-      steer: Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft')),
-      handbrake: keys.has('Space'),
+      throttle: Math.max(pad?.buttons[7]?.value??0,Number(keys.has('KeyW') || keys.has('ArrowUp'))),
+      brake: Math.max(pad?.buttons[6]?.value??0,Number(keys.has('KeyS') || keys.has('ArrowDown'))),
+      steer: Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft')) || deadzone(pad?.axes[0]??0),
+      handbrake: keys.has('Space')||Boolean(pad?.buttons[0]?.pressed),
     };
   }
 
@@ -758,14 +818,40 @@ ${car.spec.awd?car.tireTelemetry.map((w,i)=>['FL','FR','RL','RR'][i]+' '+w.surfa
       }
     }
     audio.update(car,camera,view==='cockpit',active&&!document.hidden&&document.hasFocus());
-    if (active || frameCap > 0) {
+    if (active || frameCap > 0 || presentation!==null) {
       if (frameCap > 0) frameCap--;
       const alpha=active ? Math.min(1,accumulator/stepTime) : 1;
       marks.flush(now/1000);
       gantry.sync();
-      visual.sync(car,alpha);
+      if(presentation==='replay'&&playingLap){
+        if(replayPlaying)replayTime=Math.min(playingLap.seconds,replayTime+dt*Number(byId<HTMLSelectElement>('replay-rate').value));
+        if(replayTime>=playingLap.seconds)replayPlaying=false;
+        const slider=byId<HTMLInputElement>('replay-time');slider.value=String(replayTime);
+        setText(byId('replay-clock'),lapTime(replayTime));
+        setText(byId('replay-play'),replayPlaying?'Pause':'Play');
+        replayFrame(playingLap,replayTime,replayPose);
+        replayPosition.set(replayPose[2],replayPose[3],replayPose[4]);
+        replayRotation.set(replayPose[5],replayPose[6],replayPose[7],replayPose[8]);
+        // Render a snapshot through the existing visual code. The real rigid body
+        // and its fixed-step simulation stay paused throughout replay.
+        const pose={position:replayPosition,rotation:replayRotation};
+        const snapshot=Object.create(car) as Vehicle;
+        const wheelState=car.wheelState.map((_,i)=>({length:replayPose[9+3*i],previousLength:replayPose[9+3*i],steer:replayPose[10+3*i],previousSteer:replayPose[10+3*i],spin:replayPose[11+3*i],previousSpin:replayPose[11+3*i]}));
+        Object.defineProperties(snapshot,{current:{value:pose},previous:{value:pose},wheelState:{value:wheelState},speed:{value:replayPose[21]},rpm:{value:replayPose[22]},gear:{value:Math.round(replayPose[23])},indicatedGear:{value:Math.round(replayPose[23])}});
+        visual.sync(snapshot,1);
+        snapView=true;
+      }else visual.sync(car,alpha);
       groundContact.update(visual.group,alpha);
+      vegetationTime.value+=active?dt:0;
       cameraPose(dt);
+      if(presentation==='replay'&&replayTrackside){
+        const station=stations[nearestStation(replayPosition.x,replayPosition.z).index];
+        camera.position.copy(station.p).addScaledVector(station.right,10).addScaledVector(station.forward,14);camera.position.y+=3.5;
+        camera.lookAt(replayPosition);camera.fov=43;camera.updateProjectionMatrix();skydome.position.copy(camera.position);
+      }
+      ghost.show(ghostEnabled&&!presentation?reference:null,laps.current,car);
+      if(presentation==='photo'){camera.fov=Number(byId<HTMLInputElement>('photo-fov').value);camera.updateProjectionMatrix();}
+      rainEffects.update(camera,car,weatherPresets[weather].rain,active?dt:0,view==='cockpit'&&Math.abs(lookYaw)<.35&&lookPitch>-.42,quality==='performance'?.35:1);
       if(view==='cockpit')visual.mirrors.update(renderer,scene,visual.group,now);
       renderer.shadowMap.autoUpdate=(view==='cockpit'&&!car.spec.awd)||now>=shadowRefresh;
       if(renderer.shadowMap.autoUpdate)shadowRefresh=now+(quality==='high'?0:1000/(car.spec.awd?20:30));
@@ -801,6 +887,7 @@ ${car.spec.awd?car.tireTelemetry.map((w,i)=>['FL','FR','RL','RR'][i]+' '+w.surfa
     if (!paused) keys.add(key);
     if (event.repeat) {if(bindings.actionFor(key))event.preventDefault();return;}
     if (key === 'F2') {event.preventDefault(); byId('debug-panel').hidden = !byId('debug-panel').hidden; sinceUI=1;}
+    if(key==='Escape'&&presentation){closePresentation();return;}
     if (key === 'Escape') setPaused(!paused);
     if (paused) return;
     const action=bindings.actionFor(key);
@@ -836,7 +923,7 @@ ${car.spec.awd?car.tireTelemetry.map((w,i)=>['FL','FR','RL','RR'][i]+' '+w.surfa
       if(!switching&&(!overlayOpen()||help.active)&&event.button===0){looking=true;canvas.setPointerCapture(event.pointerId);canvas.style.cursor='grabbing';}
       return;
     }
-    if ((paused || overlayOpen())&&!help.active || (view !== 'cockpit'&&view!=='orbit')) return;
+    if ((paused || overlayOpen())&&!help.active&&presentation!=='photo' || (view !== 'cockpit'&&view!=='orbit')) return;
     if (event.button === 2||(view==='orbit'&&event.button===0)) {
       looking = true;
       canvas.setPointerCapture(event.pointerId);
@@ -848,12 +935,12 @@ ${car.spec.awd?car.tireTelemetry.map((w,i)=>['FL','FR','RL','RR'][i]+' '+w.surfa
     }
   });
   canvas.addEventListener('pointermove', (event) => {
-    if((paused||overlayOpen())&&!help.active)return;
+    if((paused||overlayOpen())&&!help.active&&presentation!=='photo')return;
     if(inGarage){if(looking){if(help.active)showroom.guideLook(event.movementX,event.movementY);else showroom.orbit(event.movementX,event.movementY);frameCap=2;}return;}
     if(view==='orbit'){
       if(looking&&(event.buttons&3)){
         orbitYaw=T.MathUtils.euclideanModulo(orbitYaw-event.movementX*.008,Math.PI*2);
-        orbitPitch=T.MathUtils.clamp(orbitPitch+event.movementY*.006,.045,1.10);
+        orbitPitch=T.MathUtils.clamp(orbitPitch+event.movementY*.006,.045,1.10);frameCap=2;
       }
       return;
     }
@@ -892,6 +979,46 @@ ${car.spec.awd?car.tireTelemetry.map((w,i)=>['FL','FR','RL','RR'][i]+' '+w.surfa
   for (const button of viewButtons) button.addEventListener('click', () => { setView(button.dataset.camera as View); stage.focus({ preventScroll: true }); });
   byId('pause').addEventListener('click', () => setPaused(!paused));
   byId('resume').addEventListener('click', () => setPaused(false));
+  function openPresentation(mode:'photo'|'replay'){
+    if(!paused||inGarage||presentation)return;
+    if(mode==='replay'){
+      playingLap=latestReplay??reference;
+      if(!playingLap){notify('Complete a valid lap to unlock replay');return;}
+      replayTime=0;replayPlaying=true;replayTrackside=false;byId<HTMLSelectElement>('replay-camera').value='chase';
+      byId<HTMLInputElement>('replay-time').max=String(playingLap.seconds);
+    }
+    presentation=mode;presentationView=view;
+    setView(mode==='photo'?'orbit':'chase');
+    byId('pause-layer').hidden=true;
+    byId('photo-tools').hidden=mode!=='photo';byId('replay-tools').hidden=mode!=='replay';
+    stage.classList.add('hud-hidden');stage.dataset.presentation=mode;
+    frameCap=4;
+  }
+  function closePresentation(){
+    if(!presentation)return;
+    presentation=null;playingLap=null;replayPlaying=false;
+    byId('photo-tools').hidden=true;byId('replay-tools').hidden=true;
+    delete stage.dataset.presentation;
+    renderer.toneMappingExposure=1.035;
+    stage.classList.toggle('hud-hidden',byId<HTMLInputElement>('hide-hud').checked);
+    setView(presentationView);setPaused(true);frameCap=4;
+  }
+  byId('photo-mode').addEventListener('click',()=>openPresentation('photo'));
+  byId('replay-mode').addEventListener('click',()=>openPresentation('replay'));
+  for(const button of document.querySelectorAll('[data-close-presentation]'))button.addEventListener('click',closePresentation);
+  byId('photo-exposure').addEventListener('input',()=>{renderer.toneMappingExposure=Number(byId<HTMLInputElement>('photo-exposure').value);});
+  byId('photo-save').addEventListener('click',()=>{
+    if(presentation!=='photo')return;
+    renderer.render(scene,camera);
+    renderer.domElement.toBlob(blob=>{
+      if(!blob)return;
+      const link=document.createElement('a'),url=URL.createObjectURL(blob);
+      link.href=url;link.download='apex-drive-photo.png';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    });
+  });
+  byId('replay-play').addEventListener('click',()=>{if(playingLap){if(replayTime>=playingLap.seconds)replayTime=0;replayPlaying=!replayPlaying;}});
+  byId('replay-time').addEventListener('input',()=>{replayTime=Number(byId<HTMLInputElement>('replay-time').value);replayPlaying=false;});
+  byId('replay-camera').addEventListener('change',()=>{const choice=byId<HTMLSelectElement>('replay-camera').value;replayTrackside=choice==='trackside';setView(replayTrackside?'chase':choice as View);});
   byId('restart').addEventListener('click', () => reset(true));
   byId('settings').addEventListener('click', () => showDialog(settings));
   byId('controls').addEventListener('click', () => showDialog(controls));
@@ -899,6 +1026,23 @@ ${car.spec.awd?car.tireTelemetry.map((w,i)=>['FL','FR','RL','RR'][i]+' '+w.surfa
     accumulator = 0; frameCap = 6;
     if (!paused) stage.focus({ preventScroll: true });
   });
+  const weatherField=byId<HTMLSelectElement>('weather');
+  weatherField.value=weather;
+  weatherField.addEventListener('change',()=>{
+    const next=weatherField.value;
+    if(!inGarage||!isWeather(next)){weatherField.value=weather;return;}
+    weather=next;try{localStorage.setItem('apex.weather',weather);}catch{}
+    laps=loadRecords(currentVehicle,weather);historyShown='';syncWeather();void refreshReference();
+    sinceUI=1;frameCap=4;
+  });
+  const ghostField=byId<HTMLInputElement>('ghost-enabled');
+  ghostField.checked=ghostEnabled;
+  ghostField.addEventListener('change',()=>{ghostEnabled=ghostField.checked;writePreference('apex.ghost',ghostEnabled);frameCap=4;});
+  const hudField=byId<HTMLInputElement>('hide-hud');
+  hudField.checked=readPreference('apex.hide-hud',false);
+  function updateHud(){stage.classList.toggle('hud-hidden',hudField.checked);writePreference('apex.hide-hud',hudField.checked);}
+  updateHud();hudField.addEventListener('change',updateHud);
+  byId('fullscreen').addEventListener('click',()=>{if(document.fullscreenElement)void document.exitFullscreen();else void shell.requestFullscreen?.().catch(()=>notify('Fullscreen unavailable'));});
   qualityField.value = quality;
   sensitivityField.value = String(sensitivity);
   qualityField.addEventListener('change', () => applyQuality(qualityField.value as Quality));
@@ -948,7 +1092,8 @@ ${car.spec.awd?car.tireTelemetry.map((w,i)=>['FL','FR','RL','RR'][i]+' '+w.surfa
 
   function enterGarage(){
     if(inGarage)return;
-    inGarage=true;selecting=true;garageError.hidden=true;
+    if(presentation)closePresentation();
+    inGarage=true;selecting=true;garageError.hidden=true;rainEffects.hide();
     reset(true);settle();testDriver=undefined;
     audio.dispose();audio=new EngineAudio(currentVehicle);audio.volume=Number(volume.value);
     showroom.reset();showroom.scene.add(visual.group);
@@ -959,7 +1104,7 @@ ${car.spec.awd?car.tireTelemetry.map((w,i)=>['FL','FR','RL','RR'][i]+' '+w.surfa
     if(!inGarage||switching)return;
     inGarage=false;selecting=false;garageError.hidden=true;
     if(car.running||car.ignition==='START')car.setIgnition();
-    scene.add(visual.group);marks.disconnect();laps.cancel();
+    scene.add(visual.group);marks.disconnect();laps.cancel();recorder.clear();
     clock=performance.now();setView('chase');setPaused(false);snapView=true;
     updateGarage();
   }
@@ -976,16 +1121,16 @@ ${car.spec.awd?car.tireTelemetry.map((w,i)=>['FL','FR','RL','RR'][i]+' '+w.surfa
       setText(garageError,'Could not load '+vehicles[id].name+'. The current car is still available.');
       switching=false;updateGarage();return;
     }
-    saveRecords(currentVehicle,laps);
+    saveRecords(currentVehicle,weather,laps);
     groundContact.dispose();
     car.dispose();
-    disposeVisual(visual);
+    ghost.dispose();disposeVisual(visual);
     audio.dispose();
     renderer.renderLists.dispose();
     currentVehicle=id;visual=next;restoreArms();
     audio=new EngineAudio(id);audio.volume=Number(volume.value);
     car=new Vehicle(world,vehicles[id].spec);restoreAssist();
-    laps=loadRecords(id);historyShown='';byId('lap-history').replaceChildren();
+    laps=loadRecords(id,weather);ghost=new GhostCar(visual);scene.add(ghost.group);syncWeather();visual.mirrors.setQuality(quality);void refreshReference();historyShown='';byId('lap-history').replaceChildren();
     groundContact=groundShadow(scene,car);
     settle();marks.clear();
     try{localStorage.setItem('apex.vehicle',id);}catch{}
@@ -1050,7 +1195,7 @@ ${car.spec.awd?car.tireTelemetry.map((w,i)=>['FL','FR','RL','RR'][i]+' '+w.surfa
   });
   if (diagnostic) {
     Object.assign(window, { apexDiagnostics: {
-      inspect:{get laps(){return laps;},marks,wear,get audio(){return audio;},gantry,
+      inspect:{get laps(){return laps;},get reference(){return reference;},marks,wear,get audio(){return audio;},gantry,
         get visual(){return visual;},get car(){return car;},renderer,camera,scene,T,updateVegetation,sun,skydome,showroom},
       setTestDriver(driver:(()=>DriverInput)|undefined){testDriver=driver;},
       state: () => ({
@@ -1101,15 +1246,17 @@ ${car.spec.awd?car.tireTelemetry.map((w,i)=>['FL','FR','RL','RR'][i]+' '+w.surfa
   updateGarage();
   if(inGarage)showroom.render(renderer,visual,car,width,height);
   else {cameraPose(stepTime);renderer.render(scene, camera);}
-  loading.hidden = true;
+  if(!loading.classList.contains('error'))loading.hidden = true;
   ignition.disabled = false;
   stage.dataset.ready = 'true';
   clock = performance.now();
   requestAnimationFrame(frame);
 }
 
+byId('load-retry').addEventListener('click',()=>location.reload());
 start().catch((error: unknown) => {
   loading.classList.add('error');
+  byId('load-retry').hidden=false;
   loading.querySelector('strong')!.textContent = 'The proving ground could not load';
   byId('load-detail').textContent = error instanceof Error ? error.message : String(error);
   console.error(error);

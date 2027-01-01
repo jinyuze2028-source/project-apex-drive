@@ -1,5 +1,5 @@
 import * as T from 'three';
-import type {Vehicle} from './vehicle.ts';
+import {stepTime,type Vehicle} from './vehicle.ts';
 import {asset} from './environment.ts';
 
 export class EngineAudio {
@@ -12,6 +12,10 @@ export class EngineAudio {
   private exhaustFilter?:BiquadFilterNode;
   private position?:StereoPannerNode;
   private noise?:AudioBuffer;
+  private roadNoise?:GainNode;
+  private rainNoise?:GainNode;
+  private roadFilter?:BiquadFilterNode;
+  private lastWiperPhase=0;
   private gear=0;
   private lastBoost=0;
   private load=0;
@@ -47,6 +51,14 @@ export class EngineAudio {
       const data=noise.getChannelData(0);
       let seed=3791;
       for(let i=0;i<data.length;i++){seed=(Math.imul(seed,1664525)+1013904223)>>>0;data[i]=seed/2147483648-1;}
+      // Both layers use original generated noise, continuously filtered by the driving state.
+      for(const kind of ['road','rain'] as const){
+        const source=ctx.createBufferSource(),filter=ctx.createBiquadFilter(),gain=ctx.createGain();
+        source.buffer=noise;source.loop=true;filter.type=kind==='road'?'bandpass':'lowpass';
+        filter.frequency.value=kind==='road'?520:2450;filter.Q.value=.7;gain.gain.value=0;
+        source.connect(filter).connect(gain).connect(this.position);source.start();
+        if(kind==='road'){this.roadNoise=gain;this.roadFilter=filter;}else this.rainNoise=gain;
+      }
       void ctx.audioWorklet.addModule(asset(this.profile+'-drive-processor.js')).then(()=>{
         if(this.ctx!==ctx)return;
         const node=this.engine=new AudioWorkletNode(ctx,'apex-'+this.profile+'-drive',{numberOfInputs:0,numberOfOutputs:3,outputChannelCount:[1,1,1]});
@@ -125,12 +137,22 @@ export class EngineAudio {
         if(!car.controller.wheelIsInContact(i))continue;
         dirt+=car.controller.wheelGroundObject(i)!.friction()<.5?.25:0;
         const lateral=car.controller.wheelSideImpulse(i)??0,load=car.controller.wheelSuspensionForce(i)??0;
-        scrub+=.25*Math.min(1,120*Math.abs(lateral)/Math.max(1,load));
+        scrub+=.25*Math.min(1,Math.abs(lateral)/stepTime/Math.max(1,load));
       }
       want(parameters.get('dirt')!,dirt);
       want(parameters.get('scrub')!,scrub);
     }
 
+    const moving=T.MathUtils.smoothstep(car.speed,1,35);
+    const loose=car.tireTelemetry.filter(w=>w.contact&&w.surface!=='asphalt').length/4;
+    const scrub=car.tireStates.reduce((sum,t)=>sum+Math.min(1,t.combinedSlip),0)/4;
+    if(this.roadNoise&&this.roadFilter){
+      want(this.roadNoise.gain,moving*(.017+loose*.095+scrub*.052)*(interior?.55:1));
+      want(this.roadFilter.frequency,360+loose*780+moving*340);
+    }
+    if(this.rainNoise)want(this.rainNoise.gain,car.wetness*(.035+moving*.08)*(interior?.65:1));
+    if(active&&car.wiper.mode!=='OFF'&&car.wiper.phase<this.lastWiperPhase)this.burst(630,.14,.028,.8);
+    this.lastWiperPhase=car.wiper.phase;
     want(this.master!.gain,active?this.volume*.88:0,.047);
     want(this.exhaust!.gain,interior?.57:1.09*proximity);
     want(this.mechanics!.gain,interior?1.06:.34*fade);

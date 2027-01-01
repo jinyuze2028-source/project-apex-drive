@@ -2,6 +2,8 @@ import * as T from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import {onBridge,stations,terrainY,railOffset,roadRipple,type Station} from './track.ts';
 
+export const vegetationTime={value:0};
+
 export function embankmentWidth(s:Station){
   return 3.2+Math.max(0,s.p.y-terrainY(s.p.x,s.p.z))*.95;
 }
@@ -54,6 +56,18 @@ export function roadsidePlanting(scene:T.Scene,random:()=>number,rockMap:T.Textu
   }
   const grass=new T.BufferGeometry();grass.setAttribute('position',new T.Float32BufferAttribute(vertices,3));grass.setAttribute('color',new T.Float32BufferAttribute(colours,3));grass.computeVertexNormals();
   const blades=new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,roughness:1,envMapIntensity:.58});
+  blades.onBeforeCompile=shader=>{
+    shader.uniforms.vegetationTime=vegetationTime;
+    shader.vertexShader='uniform float vegetationTime;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
+      #include <begin_vertex>
+      #ifdef USE_INSTANCING
+        float phase=instanceMatrix[3].x*.13+instanceMatrix[3].z*.09;
+        transformed.x+=sin(vegetationTime*1.9+phase)*position.y*position.y*.17;
+        transformed.z+=cos(vegetationTime*1.27+phase)*position.y*position.y*.11;
+      #endif
+    `);
+  };
+  blades.customProgramCacheKey=()=> 'alpine-wind-v1';
   const rock=new T.IcosahedronGeometry(1,2),verts=rock.getAttribute('position');
   for(let i=0;i<verts.count;i++){
     const x=verts.getX(i),y=verts.getY(i),z=verts.getZ(i),rad=.89+.12*Math.sin(4*x+3*y)*Math.cos(z*5)+.043*Math.cos(9*y-3*z);
